@@ -91,16 +91,21 @@ interval:
           // Anfang der Antwort erst einstellen (sonst unterbricht sich Jarvis selbst).
           if (now - id(barge_reply_since) < 800) return;
           float energy = 0;
-          if (!id(respeaker).read_speech_energy(energy)) return;
+          const bool ok = id(respeaker).read_speech_energy(energy);
+          if (!ok) energy = 0;  // Chip beschäftigt: als Stille zählen, Fenster läuft weiter
           if (energy > id(barge_peak)) id(barge_peak) = energy;
-          ESP_LOGD("barge_in", "Sprachenergie %.2f (Schwelle %.1f)", energy, id(barge_in_threshold).state);
-          if (!id(barge_in_enabled).state || id(mic_mute_switch).state) return;
-          if (energy > id(barge_in_threshold).state) {
-            id(barge_voice_ms) += 100;
-          } else if (id(barge_voice_ms) >= 100) {
-            id(barge_voice_ms) -= 100;  // kurze Lücken zwischen Silben verzeihen
+          // Fenster der letzten 8 Messungen (0,8 s) als Bitmaske: Sprache hat zwischen Silben
+          // ständig Einbrüche auf 0 – deshalb zählt der Anteil im Fenster, nicht ununterbrochene Dauer.
+          const bool voiced = energy > id(barge_in_threshold).state;
+          id(barge_voice_ms) = ((id(barge_voice_ms) << 1) | (voiced ? 1 : 0)) & 0xFF;
+          const int hits = __builtin_popcount(id(barge_voice_ms));
+          if (energy > 0 || !ok) {
+            ESP_LOGI("barge_in", "E=%.0f%s Treffer %d/8", energy, ok ? "" : " (busy)", hits);
           }
-          if (id(barge_voice_ms) >= (uint32_t) id(barge_in_hold).state) {
+          if (!id(barge_in_enabled).state || id(mic_mute_switch).state) return;
+          // Mindestdauer 450 ms → 5 von 8 Messungen; 300 ms → 3 von 8 usw.
+          const int need = std::max(2, std::min(8, (int) ((id(barge_in_hold).state + 50) / 100)));
+          if (hits >= need) {
             ESP_LOGI("barge_in", "Dazwischenreden erkannt (Spitze %.2f) – Antwort abbrechen, zuhören", id(barge_peak));
             id(barge_voice_ms) = 0;
             id(barge_reply_since) = 0;
