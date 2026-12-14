@@ -30,7 +30,13 @@ switch:
     icon: "mdi:account-voice"
     entity_category: config
     optimistic: true
-    restore_mode: RESTORE_DEFAULT_ON
+    # Experimentell (2026-12-14): die Sprachenergie des XVF3800 kommt meist als RETRY (0x40) zurück,
+    # die Erkennung trifft zu selten. Standard aus; aus = keine I2C-Abfragen, kein Vorlauf.
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      - lambda: id(va).set_barge_preroll_ms(1500);
+    on_turn_off:
+      - lambda: id(va).set_barge_preroll_ms(0);
 
 number:
   - platform: template
@@ -90,6 +96,7 @@ interval:
           // Die ersten 800 ms auslassen: Die Echounterdrückung muss sich auf den
           // Anfang der Antwort erst einstellen (sonst unterbricht sich Jarvis selbst).
           if (now - id(barge_reply_since) < 800) return;
+          if (!id(barge_in_enabled).state) return;  // aus: gar nicht erst abfragen
           float energy = 0;
           const bool ok = id(respeaker).read_speech_energy(energy);
           if (!ok) energy = 0;  // Chip beschäftigt: als Stille zählen, Fenster läuft weiter
@@ -112,13 +119,7 @@ interval:
             id(barge_in_interrupt).execute();
           }
 
-esphome:
-  on_boot:
-    # Vorlauf: die letzten 1,5 s Mikrofon (nach der Echounterdrückung) während der Antwort
-    # werden beim Dazwischenreden mitgeschickt – der Satzanfang geht nicht verloren.
-    - priority: 600
-      then:
-        - lambda: id(va).set_barge_preroll_ms(1500);
+# Vorlauf (letzte 1,5 s Mikrofon während der Antwort) setzt der Schalter oben – nur wenn an.
 
 script:
   - id: barge_in_interrupt
