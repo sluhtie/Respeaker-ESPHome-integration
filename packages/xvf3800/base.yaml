@@ -118,13 +118,13 @@ psram:
   ignore_not_found: false  # The VPE has PSRAM, so this is safe. Allows configuring WiFi driver to use more resources (done automatically by the speaker media player)
 
 external_components:
+  # Jarvis-Fork: Komponenten aus diesem Checkout statt aus dem Original-Repo, damit
+  # eigene Korrekturen (z. B. DFU-Prüffrist) im Build landen. Pfad relativ zu config/.
   - source:
-      type: git
-      url: https://github.com/formatBCE/Respeaker-ESPHome-integration
-      ref: ${respeaker_lite_ref}
+      type: local
+      path: ../esphome/components
     components:
       - respeaker_xvf3800
       - aic3104
       # The decimator microphone, shared with the Respeaker Lite.
       - decimator
-    refresh: 0s

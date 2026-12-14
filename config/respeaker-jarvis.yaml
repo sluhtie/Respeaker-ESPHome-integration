@@ -1,0 +1,33 @@
+# =============================================================================
+# Jarvis-Satellit: reSpeaker XVF3800 + XIAO ESP32S3
+#
+# Eigener Build aus dem Fork (Branch "jarvis"): alle Pakete und Komponenten aus
+# diesem Checkout, Sounds/Modelle/DSP-Firmware vom Original-Release 2026.12.5
+# (DSP-Firmware per MD5 geprüft). OTA mit Passwort, API verschlüsselt, keine
+# automatischen Updates aus dem Netz.
+#
+# Bauen/flashen (aus dem Repo-Ordner):
+#   esphome run config/respeaker-jarvis.yaml
+# secrets.yaml liegt in config/ und ist in .gitignore.
+# =============================================================================
+
+substitutions:
+  name: jarvis-satellit
+  friendly_name: Jarvis Satellit
+  respeaker_lite_ref: 2026.12.5
+
+packages:
+  respeaker_xvf: !include common/respeaker-xvf-satellite-base.yaml
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    id: ota_esphome
+    password: !secret ota_password

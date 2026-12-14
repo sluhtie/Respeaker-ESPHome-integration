@@ -133,7 +133,15 @@ RespeakerXVF3800UpdaterStatus RespeakerXVF3800::dfu_update_send_block_() {
   uint8_t dfu_dnload_req[MAX_XFER + 6] = {240, 1, 130,  // resid, cmd_id, payload length,
                                           0, 0};        // additional payload length (set below)
                                                         // followed by payload data with null terminator
-  if (millis() > this->last_ready_ + DFU_TIMEOUT_MS) {
+  // While the XMOS reboots into the new image, last_ready_ is not refreshed, so the
+  // 4 s DFU timeout would fire during a normal reboot and mark a good update as failed.
+  // The verify step has its own, longer limit (VERIFY_TIMEOUT_MS).
+  if (this->dfu_update_status_ == UPDATE_VERIFY_NEW_VERSION) {
+    if (millis() - this->verify_start_ > VERIFY_TIMEOUT_MS) {
+      ESP_LOGE(TAG, "XMOS did not report its version after the update");
+      return UPDATE_TIMEOUT;
+    }
+  } else if (millis() > this->last_ready_ + DFU_TIMEOUT_MS) {
     ESP_LOGE(TAG, "DFU timed out");
     return UPDATE_TIMEOUT;
   }
@@ -194,6 +202,7 @@ RespeakerXVF3800UpdaterStatus RespeakerXVF3800::dfu_update_send_block_() {
           return UPDATE_COMMUNICATION_ERROR;
         }
         this->last_progress_ = millis();
+        this->verify_start_ = millis();
         return UPDATE_VERIFY_NEW_VERSION;
 
       case UPDATE_VERIFY_NEW_VERSION:
@@ -542,6 +551,28 @@ void RespeakerXVF3800::unlock_beam() {
   this->xmos_write_bytes(AEC_SERVICER_RESID, AEC_FIXEDBEAMS_ONOFF_CMD, off, sizeof(off));
   this->beam_locked_ = false;
   ESP_LOGI(TAG, "Beam lock released");
+}
+
+bool RespeakerXVF3800::read_speech_energy(float &out) {
+  const uint8_t req[] = {AEC_SERVICER_RESID, AEC_SPENERGY_VALUES_CMD | 0x80, 17};  // 4 floats + status
+  uint8_t resp[17];
+  // Single attempt, like the azimuth read: the caller polls, a busy servicer is retried next poll.
+  if (this->write_read(req, sizeof(req), resp, sizeof(resp)) != i2c::ERROR_OK) {
+    return false;
+  }
+  if (resp[0] != CTRL_DONE) {
+    return false;
+  }
+  float best = 0.0f;
+  for (uint8_t beam : {0, 1, 3}) {
+    float value;
+    memcpy(&value, &resp[1 + beam * sizeof(float)], sizeof(float));
+    if (std::isfinite(value) && value > best) {
+      best = value;
+    }
+  }
+  out = best;
+  return true;
 }
 
 float RespeakerXVF3800::get_azimuth_degrees() const {

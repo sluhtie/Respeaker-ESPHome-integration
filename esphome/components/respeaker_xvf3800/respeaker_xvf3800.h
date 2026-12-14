@@ -30,6 +30,7 @@ static const uint8_t CONFIGURATION_COMMAND_READ_BIT = 0x80;
 static const uint8_t DFU_COMMAND_READ_BIT = 0x80;
 
 static const uint16_t DFU_TIMEOUT_MS = 4000;
+static const uint32_t VERIFY_TIMEOUT_MS = 30000;  // XMOS reboot + version read after DFU
 static const uint16_t MAX_XFER = 128;  // maximum number of bytes we can transfer per block
 
 // Original XVF3800 constants
@@ -47,6 +48,9 @@ const uint8_t GPO_LED_POWER_PIN = 33;
 // AEC Azimuth constants for LED beam sensor
 const uint8_t AEC_SERVICER_RESID = 33;
 const uint8_t AEC_AZIMUTH_VALUES_CMD = 75;
+// Speech energy per beam after the AEC (Seeed xvf_host.py: AEC_SPENERGY_VALUES (33, 80, 4, ro, float)).
+// > 0 means speech; echo and reverb lower it. Used for barge-in without a wake word (Jarvis fork).
+const uint8_t AEC_SPENERGY_VALUES_CMD = 80;
 
 // AEC fixed-beam (beam-lock) commands. Verified against Respeaker xvf_host.py.
 // AEC_FIXEDBEAMSONOFF       : (33, 37, 1, rw, int32)   — 0 = off, 1 = on
@@ -303,6 +307,10 @@ class RespeakerXVF3800 : public i2c::I2CDevice, public Component {
   // NAN when the poll has no value younger than AZIMUTH_MAX_AGE_MS.
   float get_azimuth_degrees() const;
 
+  // Jarvis fork: speech energy after the AEC, the highest of beam 1, beam 2 and the
+  // auto-select beam (the free-running beam is skipped). False when the servicer is busy.
+  bool read_speech_energy(float &out);
+
   // Setters for child components
   void set_mute_switch(MuteSwitch *mute_switch) { mute_switch_ = mute_switch; }
   void set_dfu_version_sensor(DFUVersionTextSensor *dfu_version_sensor) { dfu_version_sensor_ = dfu_version_sensor; }
@@ -356,6 +364,7 @@ class RespeakerXVF3800 : public i2c::I2CDevice, public Component {
   uint32_t last_ready_{0};
   uint32_t status_last_read_ms_{0};
   uint32_t update_start_time_{0};
+  uint32_t verify_start_{0};
   RespeakerXVF3800UpdaterStatus dfu_update_status_{UPDATE_OK};
 
   // Child components

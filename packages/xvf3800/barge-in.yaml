@@ -1,0 +1,127 @@
+# =============================================================================
+# Jarvis-Fork: Dazwischenreden ohne Wake Word (Barge-in)
+#
+# Während Jarvis antwortet, liest die Firmware alle 100 ms die Sprachenergie des
+# XVF3800 nach der Echounterdrückung (Jarvis' eigene Stimme ist dort entfernt).
+# Liegt sie lange genug über der Schwelle, bricht die Antwort ab und der
+# Satellit hört sofort zu – ohne „Hey Jarvis“. Abschaltbar in Home Assistant.
+# Zum Einstellen zeigt "Sprachenergie (Antwort)" den höchsten Wert der letzten
+# Antwort; das Log zeigt die Werte während der Antwort (Level DEBUG).
+# =============================================================================
+
+globals:
+  - id: barge_voice_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: barge_reply_since
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: barge_peak
+    type: float
+    restore_value: no
+    initial_value: '0'
+
+switch:
+  - platform: template
+    id: barge_in_enabled
+    name: Dazwischenreden ohne Wake Word
+    icon: "mdi:account-voice"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+number:
+  - platform: template
+    id: barge_in_threshold
+    name: Dazwischenreden Schwelle
+    icon: "mdi:tune-vertical"
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    # Gemessen 2026-12-14: Jarvis spricht, Nutzer still → 0 (Echo vollständig entfernt);
+    # Nutzer spricht dazwischen → ~10 000 000. Schwelle weit dazwischen.
+    mode: box
+    min_value: 0
+    max_value: 100000000
+    step: 1000
+    initial_value: 100000
+  - platform: template
+    id: barge_in_hold
+    name: Dazwischenreden Mindestdauer
+    icon: "mdi:timer-sand"
+    entity_category: config
+    unit_of_measurement: ms
+    optimistic: true
+    restore_value: true
+    min_value: 200
+    max_value: 2000
+    step: 50
+    initial_value: 450
+
+sensor:
+  - platform: template
+    id: barge_in_peak_sensor
+    name: Sprachenergie (Antwort)
+    icon: "mdi:waveform"
+    entity_category: diagnostic
+    accuracy_decimals: 1
+    update_interval: never
+
+interval:
+  - interval: 100ms
+    then:
+      - lambda: |-
+          const bool replying = id(voice_assistant_phase) == ${voice_assist_replying_phase_id};
+          if (!replying) {
+            if (id(barge_reply_since) != 0) {
+              // Antwort vorbei: Höchstwert melden (zum Einstellen der Schwelle)
+              id(barge_in_peak_sensor).publish_state(id(barge_peak));
+              ESP_LOGI("barge_in", "Antwort vorbei: Spitze der Sprachenergie %.0f", id(barge_peak));
+            }
+            id(barge_reply_since) = 0;
+            id(barge_voice_ms) = 0;
+            id(barge_peak) = 0;
+            return;
+          }
+          const uint32_t now = millis();
+          if (id(barge_reply_since) == 0) id(barge_reply_since) = now;
+          // Die ersten 800 ms auslassen: Die Echounterdrückung muss sich auf den
+          // Anfang der Antwort erst einstellen (sonst unterbricht sich Jarvis selbst).
+          if (now - id(barge_reply_since) < 800) return;
+          float energy = 0;
+          if (!id(respeaker).read_speech_energy(energy)) return;
+          if (energy > id(barge_peak)) id(barge_peak) = energy;
+          ESP_LOGD("barge_in", "Sprachenergie %.2f (Schwelle %.1f)", energy, id(barge_in_threshold).state);
+          if (!id(barge_in_enabled).state || id(mic_mute_switch).state) return;
+          if (energy > id(barge_in_threshold).state) {
+            id(barge_voice_ms) += 100;
+          } else if (id(barge_voice_ms) >= 100) {
+            id(barge_voice_ms) -= 100;  // kurze Lücken zwischen Silben verzeihen
+          }
+          if (id(barge_voice_ms) >= (uint32_t) id(barge_in_hold).state) {
+            ESP_LOGI("barge_in", "Dazwischenreden erkannt (Spitze %.2f) – Antwort abbrechen, zuhören", id(barge_peak));
+            id(barge_voice_ms) = 0;
+            id(barge_reply_since) = 0;
+            id(barge_in_interrupt).execute();
+          }
+
+script:
+  - id: barge_in_interrupt
+    mode: single
+    then:
+      - voice_assistant.stop:
+      - media_player.stop:
+          announcement: true
+          id: external_media_player
+      - wait_until:
+          condition:
+            not:
+              voice_assistant.is_running:
+          timeout: 2s
+      - delay: 150ms
+      - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+      - script.execute: control_leds
+      # Ohne Wake Word: Die Pipeline startet direkt bei der Spracherkennung
+      - voice_assistant.start:

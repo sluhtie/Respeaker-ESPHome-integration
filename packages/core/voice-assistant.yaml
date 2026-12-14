@@ -138,10 +138,26 @@ micro_wake_word:
                     condition:
                       voice_assistant.is_running:
                     then:
+                      # Jarvis-Fork: Unterbrechen = Antwort abbrechen und sofort neu zuhören
+                      # (vorher: nur abbrechen, danach still).
                       - logger.log:
                           level: INFO
-                          format: "Wake word ignored: stopping the running voice assistant"
+                          format: "Wake word: interrupting the running voice assistant, listening again"
                       - voice_assistant.stop:
+                      - media_player.stop:
+                          announcement: true
+                          id: external_media_player
+                      - wait_until:
+                          condition:
+                            not:
+                              voice_assistant.is_running:
+                          timeout: 2s
+                      - delay: 150ms
+                      - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+                      - script.execute: control_leds
+                      - voice_assistant.start:
+                          wake_word: !lambda return wake_word;
+                      - script.execute: wake_word_start_hook
                     # Stop any other media player announcement
                     else:
                       - if:
@@ -149,12 +165,19 @@ micro_wake_word:
                             media_player.is_announcing:
                               id: external_media_player
                           then:
+                            # Jarvis-Fork: auch eine Ansage unterbrechen und danach zuhören
                             - logger.log:
                                 level: INFO
-                                format: "Wake word ignored: stopping the announcement"
+                                format: "Wake word: interrupting the announcement, listening"
                             - media_player.stop:
                                 announcement: true
                                 id: external_media_player
+                            - delay: 150ms
+                            - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+                            - script.execute: control_leds
+                            - voice_assistant.start:
+                                wake_word: !lambda return wake_word;
+                            - script.execute: wake_word_start_hook
                           # Start the voice assistant and play the wake sound, if enabled
                           else:
                             # Home Assistant verifies the wake word: light the LEDs now and play
