@@ -310,6 +310,7 @@ class RespeakerXVF3800 : public i2c::I2CDevice, public Component {
   // Jarvis fork: speech energy after the AEC, the highest of beam 1, beam 2 and the
   // auto-select beam (the free-running beam is skipped). False when the servicer is busy.
   bool read_speech_energy(float &out);
+  uint8_t speech_energy_status() const { return this->speech_energy_last_status_; }
 
   // Setters for child components
   void set_mute_switch(MuteSwitch *mute_switch) { mute_switch_ = mute_switch; }
@@ -365,6 +366,7 @@ class RespeakerXVF3800 : public i2c::I2CDevice, public Component {
   uint32_t status_last_read_ms_{0};
   uint32_t update_start_time_{0};
   uint32_t verify_start_{0};
+  uint8_t speech_energy_last_status_{0};
   RespeakerXVF3800UpdaterStatus dfu_update_status_{UPDATE_OK};
 
   // Child components

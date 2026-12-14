@@ -556,11 +556,24 @@ void RespeakerXVF3800::unlock_beam() {
 bool RespeakerXVF3800::read_speech_energy(float &out) {
   const uint8_t req[] = {AEC_SERVICER_RESID, AEC_SPENERGY_VALUES_CMD | 0x80, 17};  // 4 floats + status
   uint8_t resp[17];
-  // Single attempt, like the azimuth read: the caller polls, a busy servicer is retried next poll.
-  if (this->write_read(req, sizeof(req), resp, sizeof(resp)) != i2c::ERROR_OK) {
-    return false;
+  // The servicer answers CTRL_WAIT / RETRY while it prepares the value; the host has to ask again.
+  // A few short retries (at most ~6 ms) – asking only once per poll never got a value.
+  bool done = false;
+  for (int attempt = 0; attempt < 4 && !done; attempt++) {
+    if (attempt > 0) {
+      delay(2);
+    }
+    if (this->write_read(req, sizeof(req), resp, sizeof(resp)) != i2c::ERROR_OK) {
+      this->speech_energy_last_status_ = 0xFF;
+      return false;
+    }
+    this->speech_energy_last_status_ = resp[0];
+    done = (resp[0] == CTRL_DONE);
+    if (!done && resp[0] != CTRL_WAIT && resp[0] != SERVICER_COMMAND_RETRY) {
+      return false;
+    }
   }
-  if (resp[0] != CTRL_DONE) {
+  if (!done) {
     return false;
   }
   float best = 0.0f;

@@ -100,7 +100,7 @@ interval:
           id(barge_voice_ms) = ((id(barge_voice_ms) << 1) | (voiced ? 1 : 0)) & 0xFF;
           const int hits = __builtin_popcount(id(barge_voice_ms));
           if (energy > 0 || !ok) {
-            ESP_LOGI("barge_in", "E=%.0f%s Treffer %d/8", energy, ok ? "" : " (busy)", hits);
+            ESP_LOGI("barge_in", "E=%.0f Status=0x%02X Treffer %d/8", energy, id(respeaker).speech_energy_status(), hits);
           }
           if (!id(barge_in_enabled).state || id(mic_mute_switch).state) return;
           // Mindestdauer 450 ms → 5 von 8 Messungen; 300 ms → 3 von 8 usw.
