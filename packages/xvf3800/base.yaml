@@ -128,3 +128,5 @@ external_components:
       - aic3104
       # The decimator microphone, shared with the Respeaker Lite.
       - decimator
+      # Jarvis-Fork: voice_assistant mit Vorlauf-Puffer (Basis: esphome/esphome@92723c9)
+      - voice_assistant

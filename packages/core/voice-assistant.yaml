@@ -30,7 +30,8 @@ external_components:
     components:
       - api
       - micro_wake_word
-      - voice_assistant
+      # voice_assistant: Jarvis-Fork nutzt die eigene, angepasste Kopie (esphome/components/voice_assistant,
+      # Stand desselben Commits + Vorlauf-Puffer fürs Dazwischenreden), eingebunden in packages/xvf3800/base.yaml
 
 api:
   actions:

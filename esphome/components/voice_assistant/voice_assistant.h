@@ -186,6 +186,13 @@ class VoiceAssistant final : public Component {
   void request_start(bool continuous, bool silence_detection);
   void request_stop();
 
+  // Jarvis fork: barge-in with pre-roll. While a response plays, the microphone keeps the newest
+  // barge_preroll_ms of audio (after the AEC). barge_in() cancels the response; the next request_start()
+  // within 3 s sends that audio first, so the start of what the user said is not lost.
+  void set_barge_preroll_ms(uint32_t ms) { this->barge_preroll_ms_ = ms; }
+  uint32_t get_barge_preroll_ms() const { return this->barge_preroll_ms_; }
+  void barge_in();
+
   void on_event(const api::VoiceAssistantEventResponse &msg);
   void on_audio(const api::VoiceAssistantAudio &msg);
   void on_timer_event(const api::VoiceAssistantTimerEventResponse &msg);
@@ -392,6 +399,11 @@ class VoiceAssistant final : public Component {
 #ifdef USE_MEDIA_PLAYER
   MediaPlayerResponseState media_player_response_state_{MediaPlayerResponseState::IDLE};
   bool started_streaming_tts_{false};
+  // Jarvis fork: barge-in pre-roll (see barge_in())
+  uint32_t barge_preroll_ms_{0};
+  uint32_t barge_preroll_at_{0};
+  bool barge_preroll_capturing_() const;
+  bool barge_preroll_pending_() const;
 #endif
   bool local_output_{false};
   bool use_wake_word_;

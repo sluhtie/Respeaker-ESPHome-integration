@@ -42,10 +42,13 @@ static const size_t SPEAKER_BUFFER_SIZE = 16 * RECEIVE_SIZE;
 // SEND_BUFFER_SAMPLES (32 ms), so this is far longer than any legitimate gap between chunks.
 static const uint32_t AUDIO_CHANNEL_STALL_TIMEOUT_MS = 2000;
 
-#ifdef USE_VOICE_ASSISTANT_WAKE_WORD_AUDIO
 // Room for live audio while the buffered audio is sent
 static constexpr uint32_t WAKE_WORD_AUDIO_HEADROOM_MS = 1000;
+#ifdef USE_VOICE_ASSISTANT_WAKE_WORD_AUDIO
 static constexpr uint32_t WAKE_WORD_DETECTION_MAX_AGE_MS = 1000;
+#endif
+// Jarvis fork: how long the barge-in pre-roll stays usable after the response was cancelled
+static constexpr uint32_t BARGE_PREROLL_MAX_AGE_MS = 3000;
 
 static size_t trim_audio_source(audio::RingBufferAudioSource *source,
                                 const std::weak_ptr<ring_buffer::RingBuffer> &weak_ring_buffer, size_t target_bytes) {
@@ -65,7 +68,6 @@ static size_t trim_audio_source(audio::RingBufferAudioSource *source,
     source->consume(std::min(exposed, excess));
   }
 }
-#endif
 
 VoiceAssistant::VoiceAssistant() { global_voice_assistant = this; }
 
@@ -216,13 +218,54 @@ bool VoiceAssistant::allocate_buffers_() {
 }
 
 size_t VoiceAssistant::ring_buffer_size_() const {
+  size_t size = RING_BUFFER_SIZE;
 #ifdef USE_VOICE_ASSISTANT_WAKE_WORD_AUDIO
   if (this->is_wake_word_audio_active()) {
-    return (this->wake_word_audio_buffer_duration_ + WAKE_WORD_AUDIO_HEADROOM_MS) * SAMPLE_RATE_HZ / 1000 *
+    size = (this->wake_word_audio_buffer_duration_ + WAKE_WORD_AUDIO_HEADROOM_MS) * SAMPLE_RATE_HZ / 1000 *
            sizeof(int16_t);
   }
 #endif
-  return RING_BUFFER_SIZE;
+  // Jarvis fork: the barge-in pre-roll lives in the same ring buffer
+  if (this->barge_preroll_ms_ > 0) {
+    size = std::max(size, (size_t) (this->barge_preroll_ms_ + WAKE_WORD_AUDIO_HEADROOM_MS) * SAMPLE_RATE_HZ / 1000 *
+                              sizeof(int16_t));
+  }
+  return size;
+}
+
+// Jarvis fork: keep only the newest pre-roll audio while the response plays (the ring buffer
+// would otherwise fill up and drop the newest audio instead of the oldest)
+bool VoiceAssistant::barge_preroll_capturing_() const {
+  if (this->barge_preroll_ms_ == 0) {
+    return false;
+  }
+  switch (this->state_) {
+    case State::AWAITING_RESPONSE:
+    case State::STREAMING_RESPONSE:
+    case State::RESPONSE_FINISHED:
+      return true;
+    case State::IDLE:
+    case State::START_MICROPHONE:
+    case State::STARTING_MICROPHONE:
+    case State::START_PIPELINE:
+      return this->barge_preroll_pending_();
+    default:
+      return false;
+  }
+}
+
+bool VoiceAssistant::barge_preroll_pending_() const {
+  return this->barge_preroll_at_ != 0 && (millis() - this->barge_preroll_at_) <= BARGE_PREROLL_MAX_AGE_MS;
+}
+
+void VoiceAssistant::barge_in() {
+  if (this->barge_preroll_ms_ == 0) {
+    this->request_stop();
+    return;
+  }
+  ESP_LOGI(TAG, "Barge-in: cancelling the response, keeping %" PRIu32 " ms of pre-roll", this->barge_preroll_ms_);
+  this->barge_preroll_at_ = millis();
+  this->request_stop();
 }
 
 void VoiceAssistant::clear_buffers_(bool clear_microphone_audio) {
@@ -369,6 +412,14 @@ void VoiceAssistant::loop() {
 #ifdef USE_VOICE_ASSISTANT_WAKE_WORD_AUDIO
   this->update_wake_word_audio_();
 #endif
+  if (this->barge_preroll_at_ != 0 && !this->barge_preroll_pending_()) {
+    this->barge_preroll_at_ = 0;  // nobody started a new request in time
+  }
+  if (this->barge_preroll_capturing_()) {
+    const size_t preroll_bytes = this->barge_preroll_ms_ * SAMPLE_RATE_HZ / 1000 * sizeof(int16_t);
+    trim_audio_source(this->audio_source_.get(), this->ring_buffer_, preroll_bytes);
+    trim_audio_source(this->audio_source2_.get(), this->ring_buffer2_, preroll_bytes);
+  }
   switch (this->state_) {
     case State::IDLE: {
       if (this->continuous_ && this->desired_state_ == State::IDLE) {
@@ -398,7 +449,17 @@ void VoiceAssistant::loop() {
           }
         }
 #endif
+      } else if (this->barge_preroll_pending_()) {
+        // Jarvis fork: keep the microphone and the pre-roll for the request that follows the barge-in
       } else {
+        if (this->barge_preroll_ms_ > 0 && (this->mic_source_->is_running() ||
+                                            (this->mic_source2_ && this->mic_source2_->is_running()))) {
+          // Kept running for the pre-roll during the response
+          this->mic_source_->stop();
+          if (this->mic_source2_) {
+            this->mic_source2_->stop();
+          }
+        }
         this->deallocate_buffers_();
       }
       break;
@@ -413,9 +474,9 @@ void VoiceAssistant::loop() {
         this->status_clear_error();
       }
 #ifdef USE_VOICE_ASSISTANT_WAKE_WORD_AUDIO
-      this->clear_buffers_(!this->wake_word_audio_buffering_);
+      this->clear_buffers_(!this->wake_word_audio_buffering_ && !this->barge_preroll_pending_());
 #else
-      this->clear_buffers_();
+      this->clear_buffers_(!this->barge_preroll_pending_());
 #endif
 
       this->mic_source_->start();
@@ -455,8 +516,11 @@ void VoiceAssistant::loop() {
         // Audio from after the detection belongs to the command, not the wake word
         const size_t command_bytes =
             this->start_with_detection_ ? (millis() - this->detection_.detected_at) * bytes_per_ms : 0;
-        const size_t target_bytes =
+        size_t target_bytes =
             this->start_with_detection_ ? (this->wake_word_audio_buffer_duration_ * bytes_per_ms) + command_bytes : 0;
+        if (!this->start_with_detection_ && this->barge_preroll_pending_()) {
+          target_bytes = this->barge_preroll_ms_ * bytes_per_ms;  // Jarvis fork: send the barge-in pre-roll
+        }
         const size_t buffered = trim_audio_source(this->audio_source_.get(), this->ring_buffer_, target_bytes);
         const size_t buffered2 = trim_audio_source(this->audio_source2_.get(), this->ring_buffer2_, target_bytes);
         if (this->start_with_detection_) {
@@ -473,6 +537,10 @@ void VoiceAssistant::loop() {
       }
       this->detection_.detected_at = 0;
 #endif
+      if (this->barge_preroll_pending_()) {
+        ESP_LOGD(TAG, "Barge-in: starting with the pre-roll");
+      }
+      this->barge_preroll_at_ = 0;  // Jarvis fork: the pre-roll goes out with this request
 
       // Reset media player state tracking
 #ifdef USE_MEDIA_PLAYER
@@ -545,6 +613,14 @@ void VoiceAssistant::loop() {
         break;
       }
 #endif
+      // Jarvis fork: with a barge-in pre-roll the microphone keeps running into the ring buffer while the
+      // response plays. Nothing is sent (the state is not STREAMING_MICROPHONE); loop() keeps only the
+      // newest pre-roll and IDLE stops the microphone when no barge-in follows.
+      if (this->barge_preroll_ms_ > 0 && (this->desired_state_ == State::AWAITING_RESPONSE ||
+                                          this->desired_state_ == State::STREAMING_RESPONSE)) {
+        this->set_state_(this->desired_state_);
+        break;
+      }
       // Check both microphone channels
       bool is_running = this->mic_source_->is_running();
       bool is_running2 = false;

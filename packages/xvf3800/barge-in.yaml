@@ -107,11 +107,20 @@ interval:
             id(barge_in_interrupt).execute();
           }
 
+esphome:
+  on_boot:
+    # Vorlauf: die letzten 1,5 s Mikrofon (nach der Echounterdrückung) während der Antwort
+    # werden beim Dazwischenreden mitgeschickt – der Satzanfang geht nicht verloren.
+    - priority: 600
+      then:
+        - lambda: id(va).set_barge_preroll_ms(1500);
+
 script:
   - id: barge_in_interrupt
     mode: single
     then:
-      - voice_assistant.stop:
+      # Antwort abbrechen, Vorlauf behalten (eigene voice_assistant-Komponente)
+      - lambda: id(va).barge_in();
       - media_player.stop:
           announcement: true
           id: external_media_player
